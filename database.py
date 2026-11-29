@@ -169,9 +169,7 @@ class Database:
 
     async def remove_active_poll(self, poll_id: str) -> None:
         await self.active_polls.delete_one({"poll_id": poll_id})
-```[cite: 4]
 
----
 
 ### 2. `questions_loader.py` (MongoDB Synchronized Loader)
 Yeh file memory mein questions ko MongoDB se load karegi, aur naye questions aane par unhein database mein save bhi karegi.
