@@ -31,6 +31,3 @@ if not BOT_TOKEN:
 
 if not MONGO_URI:
     sys.exit("Error: MONGO_URI is missing. Please set it in your environment.")
-```[cite: 3]
-
----
