@@ -439,7 +439,7 @@ async def mocktest_callback_handler(update: Update, context: ContextTypes.DEFAUL
         acc_questions = qm.get_accounts_questions()
         total_available = len(acc_questions)
         if total_available == 0:
-            await query.answer("⚠️ No Accounts T/F questions found in data folder.", show_alert=True)
+            await query.answer("⚠️ No Accounts T/F questions found in database.", show_alert=True)
             return
 
         state["current_subject"] = "Accounts"
@@ -456,7 +456,7 @@ async def mocktest_callback_handler(update: Update, context: ContextTypes.DEFAUL
         quant_questions = qm.get_quant_questions()
         total_available = len(quant_questions)
         if total_available == 0:
-            await query.answer("ℹ️ No Quantitative Aptitude questions found. Upload files with 'maths', 'stats', or 'quant' in the filename!", show_alert=True)
+            await query.answer("ℹ️ No Quantitative Aptitude questions found in database.", show_alert=True)
             return
 
         state["current_subject"] = "Quantitative Aptitude"
@@ -963,6 +963,8 @@ async def stoptest_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             parse_mode=ParseMode.HTML
         )
 
+# ----------------- AUTO-QUIZ CONTROLS ----------------- #
+
 async def start_autoquiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat = update.effective_chat
     user = update.effective_user
@@ -1061,8 +1063,8 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
         if update.message:
             bot_info = await context.bot.get_me()
-            add_to_group_url = f"[https://t.me/](https://t.me/){bot_info.username}?startgroup=true"
-            developer_url = "[https://t.me/Cagourav_18](https://t.me/Cagourav_18)"
+            add_to_group_url = f"https://t.me/{bot_info.username}?startgroup=true"
+            developer_url = "https://t.me/Cagourav_18"
 
             keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton("➕ Add to Your Study Group", url=add_to_group_url)],
@@ -1214,20 +1216,13 @@ async def reload_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             )
         return
 
-    success = qm.load_questions()
+    await qm.sync_from_db(db)
     if update.message:
-        if success:
-            await update.message.reply_text(
-                f"✅ <b>Questions Reloaded Successfully!</b>\n\n"
-                f"Total Questions in Bank: <b>{len(qm.questions)}</b>",
-                parse_mode=ParseMode.HTML
-            )
-        else:
-            await update.message.reply_text(
-                "❌ <b>Error Reloading Questions</b>\n\n"
-                "<i>Failed to reload question files. Please check the data folder.</i>",
-                parse_mode=ParseMode.HTML
-            )
+        await update.message.reply_text(
+            f"✅ <b>Questions Reloaded from MongoDB!</b>\n\n"
+            f"Total Questions in Bank: <b>{len(qm.questions)}</b>",
+            parse_mode=ParseMode.HTML
+        )
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat = update.effective_chat
@@ -1244,7 +1239,7 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"• 👤 <b>Users (DMs):</b> <code>{db_stats['total_users']}</code>\n"
         f"• 👥 <b>Active Groups:</b> <code>{db_stats['active_groups']}</code>\n\n"
         "📚 <b>Question Bank:</b>\n"
-        f"• 📝 <b>Total Questions:</b> <code>{stats['total']}</code>\n"
+        f"• 📝 <b>Total Questions in DB:</b> <code>{stats['total']}</code>\n"
         f"• 🎯 <b>Served in this Chat:</b> <code>{len(served)}</code>"
     )
     if update.message:
@@ -1307,49 +1302,56 @@ async def report_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         parse_mode=ParseMode.HTML
     )
 
-async def handle_uploaded_question_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+# --- 🎯 NEW `/index` COMMAND FOR CHANNEL/FILE UPLOADS ---
+async def index_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     msg = update.message
-    if not user or not is_bot_owner(user.id) or not msg or not msg.document:
+    if not user or not is_bot_owner(user.id) or not msg:
         return
 
-    doc = msg.document
-    file_name = doc.file_name or "questions.txt"
-    caption = (msg.caption or "").lower()
-    combined_name = f"{file_name} {caption}".lower()
-    
-    category = "economics"
-    if any(k in combined_name for k in ["account", "acc", "tf"]):
-        category = "accounts"
-    elif any(k in combined_name for k in ["math", "stat", "quant", "qa"]):
-        category = "quant"
-
-    target_dir = os.path.join("data", category)
-    os.makedirs(target_dir, exist_ok=True)
-    file_path = os.path.join(target_dir, file_name)
-    
-    try:
-        file_obj = await context.bot.get_file(doc.file_id)
-        await file_obj.download_to_drive(file_path)
-        qm.load_questions()
-        
+    replied = msg.reply_to_message
+    if not replied or not replied.document:
         await msg.reply_text(
-            f"✅ <b>File Uploaded & Saved Successfully!</b>\n\n"
-            f"📁 <b>File:</b> <code>{file_name}</code>\n"
-            f"📂 <b>Category:</b> <code>{category.upper()}</code>\n"
-            f"📊 <b>Total Questions in Bank:</b> <code>{len(qm.questions)}</code>",
+            "📁 <b>How to Index Questions:</b>\n\n"
+            "1. Upload any `.txt` or `.json` question file to Telegram.\n"
+            "2. Reply to that file with the command: <code>/index</code>",
+            parse_mode=ParseMode.HTML
+        )
+        return
+
+    progress = await msg.reply_text("⏳ Downloading and indexing questions into MongoDB...")
+    try:
+        doc = replied.document
+        file_obj = await context.bot.get_file(doc.file_id)
+        file_bytes = await file_obj.download_as_bytearray()
+        content = file_bytes.decode("utf-8")
+
+        parsed_questions = qm.parse_txt_content(content, doc.file_name or "custom_file")
+        if not parsed_questions:
+            await progress.edit_text("❌ No valid questions found in the file.")
+            return
+
+        saved_count = await db.save_questions_batch(parsed_questions)
+        await qm.sync_from_db(db)
+
+        await progress.edit_text(
+            f"✅ <b>Successfully Indexed!</b>\n\n"
+            f"📂 File: <code>{doc.file_name}</code>\n"
+            f"📥 Added/Updated: <b>{saved_count}</b> questions\n"
+            f"📊 Total Bank Size in DB: <b>{len(qm.questions)}</b> questions",
             parse_mode=ParseMode.HTML
         )
     except Exception as e:
-        await msg.reply_text(f"❌ Error saving file: {e}")
+        await progress.edit_text(f"❌ Error indexing file: {e}")
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     logger.error(f"Unhandled Telegram exception: {context.error}")
 
 async def post_init(application: Application) -> None:
     await db.init_db()
+    await qm.sync_from_db(db)
     active_chats = await db.get_all_active_chats()
-    logger.info(f"🔄 MongoDB loaded: {len(active_chats)} active auto-quiz groups found.")
+    logger.info(f"🔄 MongoDB loaded: {len(active_chats)} active auto-quiz groups found. Total Qs: {len(qm.questions)}")
     for row in active_chats:
         if row.get("chat_type") in ["group", "supergroup"]:
             schedule_job(application, row["chat_id"], row["interval_minutes"])
@@ -1362,9 +1364,6 @@ def main() -> None:
     app = ApplicationBuilder().token(config.BOT_TOKEN).post_init(post_init).build()
     
     app.add_error_handler(error_handler)
-
-    # File Uploader Handler for Owner in Private Chat
-    app.add_handler(MessageHandler(filters.Document.ALL & filters.ChatType.PRIVATE, handle_uploaded_question_file))
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, custom_count_text_handler), group=0)
     app.add_handler(MessageHandler(filters.ChatType.GROUPS, group_activity_listener), group=-1)
@@ -1384,6 +1383,7 @@ def main() -> None:
     app.add_handler(CommandHandler("stop_quiz", stop_autoquiz_cmd))
     app.add_handler(CommandHandler("report", report_cmd))
     app.add_handler(CommandHandler("stats", stats_cmd))
+    app.add_handler(CommandHandler("index", index_cmd))  # 🎯 New /index command
     
     app.add_handler(CommandHandler("broadcast", broadcast_cmd))
     app.add_handler(CommandHandler("set_interval", set_interval_cmd))
