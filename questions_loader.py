@@ -308,6 +308,3 @@ class QuestionsManager:
             s = q.get("subject", "General")
             counts[s] = counts.get(s, 0) + 1
         return {"total": len(self.questions), "subjects": counts}
-```[cite: 7, 11]
-
----
