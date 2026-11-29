@@ -1,20 +1,11 @@
 import hashlib
 import json
 import logging
-import os
 import random
 import re
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
-
-MONTHS_MAP = {
-    "jan": "January", "feb": "February", "mar": "March", "apr": "April",
-    "may": "May", "jun": "June", "june": "June", "jul": "July", "july": "July",
-    "aug": "August", "sep": "September", "sept": "September", "oct": "October",
-    "nov": "November", "dec": "December"
-}
 
 CHAPTER_TITLES = {
     "1": "Ch 1: Nature & Scope of Business Economics",
@@ -29,45 +20,13 @@ CHAPTER_TITLES = {
     "10": "Ch 10: Indian Economy",
 }
 
-ECONOMICS_KEYWORDS = [
-    "economics", "economy", "eco", "business", "chapter", "ch",
-    "demand", "supply", "production", "market", "income", "trade",
-    "mtp", "rtp", "pyq", "exam", "jan", "feb", "mar", "apr", "may",
-    "jun", "jul", "aug", "sep", "oct", "nov", "dec", "sept", "july", "june"
-]
-
-ACCOUNTS_KEYWORDS = [
-    "account", "accounts", "accounting", "acc", "tf", "true", "false",
-    "truefalse", "true_false", "quiz", "ledger", "journal", "balance"
-]
-
-QUANT_KEYWORDS = [
-    "maths", "math", "mathematics", "stats", "statistics", "quantitative",
-    "quant", "qa", "aptitude", "numerical", "calculation"
-]
-
 class QuestionsManager:
-    def __init__(self, data_dir: str = "data"):
-        self.data_dir = Path(data_dir)
+    def __init__(self):
         self.questions: List[Dict[str, Any]] = []
         self.questions_by_source: Dict[str, List[Dict[str, Any]]] = {}
         self.economics_sources: List[str] = []
         self.accounts_sources: List[str] = []
         self.quant_sources: List[str] = []
-        self.load_questions()
-
-    def detect_subject_category(self, filename: str) -> str:
-        filename_lower = filename.lower()
-        for keyword in ACCOUNTS_KEYWORDS:
-            if keyword in filename_lower:
-                return "accounts"
-        for keyword in QUANT_KEYWORDS:
-            if keyword in filename_lower:
-                return "quant"
-        for keyword in ECONOMICS_KEYWORDS:
-            if keyword in filename_lower:
-                return "economics"
-        return "economics"
 
     def format_source_title(self, source: str) -> str:
         s = source.strip()
@@ -141,73 +100,37 @@ class QuestionsManager:
                 })
         return parsed
 
-    def load_questions(self) -> bool:
-        all_questions = []
+    def categorize_and_load(self, all_questions_list: List[Dict[str, Any]]) -> None:
         source_dict = {}
-
         self.economics_sources.clear()
         self.accounts_sources.clear()
         self.quant_sources.clear()
 
-        if not self.data_dir.exists():
-            self.data_dir.mkdir(parents=True, exist_ok=True)
+        for q in all_questions_list:
+            src = q.get("source", "general")
+            if src not in source_dict:
+                source_dict[src] = []
+            source_dict[src].append(q)
 
-        subject_folders = {
-            "economics": self.data_dir / "economics",
-            "accounts": self.data_dir / "accounts", 
-            "quant": self.data_dir / "quant"
-        }
+        for src in source_dict.keys():
+            src_lower = src.lower()
+            if any(k in src_lower for k in ["account", "acc", "tf"]):
+                if src not in self.accounts_sources:
+                    self.accounts_sources.append(src)
+            elif any(k in src_lower for k in ["math", "stat", "quant", "qa"]):
+                if src not in self.quant_sources:
+                    self.quant_sources.append(src)
+            else:
+                if src not in self.economics_sources:
+                    self.economics_sources.append(src)
 
-        for subject, folder_path in subject_folders.items():
-            if folder_path.exists() and folder_path.is_dir():
-                for txt_file in folder_path.glob("*.txt"):
-                    try:
-                        with open(txt_file, "r", encoding="utf-8") as f:
-                            parsed = self.parse_txt_content(f.read(), txt_file.stem)
-                            source_dict[txt_file.stem] = parsed
-                            all_questions.extend(parsed)
-
-                            if subject == "economics":
-                                self.economics_sources.append(txt_file.stem)
-                            elif subject == "accounts":
-                                self.accounts_sources.append(txt_file.stem)
-                            elif subject == "quant":
-                                self.quant_sources.append(txt_file.stem)
-                    except Exception as e:
-                        logger.error(f"Error reading {txt_file}: {e}")
-
-                for json_file in folder_path.glob("*.json"):
-                    try:
-                        with open(json_file, "r", encoding="utf-8") as f:
-                            json_data = json.load(f)
-                            if isinstance(json_data, list):
-                                parsed_json = []
-                                for item in json_data:
-                                    if item.get("question") and isinstance(item.get("options"), list):
-                                        if "id" not in item:
-                                            item["id"] = "Q_" + hashlib.md5(item["question"].encode()).hexdigest()[:10]
-                                        item["source"] = json_file.stem
-                                        parsed_json.append(item)
-                                        all_questions.append(item)
-                                source_dict[json_file.stem] = parsed_json
-
-                                if subject == "economics":
-                                    self.economics_sources.append(json_file.stem)
-                                elif subject == "accounts":
-                                    self.accounts_sources.append(json_file.stem)
-                                elif subject == "quant":
-                                    self.quant_sources.append(json_file.stem)
-                    except Exception as e:
-                        logger.error(f"Error reading {json_file}: {e}")
-
-        unique_dict = {}
-        for q in all_questions:
-            if 2 <= len(q["options"]) <= 10:
-                unique_dict[q["id"]] = q
-
-        self.questions = list(unique_dict.values())
+        self.questions = all_questions_list
         self.questions_by_source = source_dict
-        return len(self.questions) > 0
+        logger.info(f"✅ Loaded {len(self.questions)} questions into memory from MongoDB!")
+
+    async def sync_from_db(self, db_instance) -> None:
+        db_questions = await db_instance.get_all_questions_from_db()
+        self.categorize_and_load(db_questions)
 
     def get_available_chapters(self) -> List[Tuple[str, str, int]]:
         ch_list = []
